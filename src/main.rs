@@ -11,6 +11,34 @@ mod ui;
 
 const APP_ID: &str = "Stardb Exporter";
 
+// Since Rust 1.100, std imports WaitOnAddress/WakeByAddress* through an import
+// library instead of raw-dylib, so link.exe binds each one to the first library
+// after the object that references it. pcap depends on windows-sys 0.36, whose
+// windows.lib maps these functions to vertdll.dll (the VBS enclave runtime), and
+// it comes before std's synchronization.lib on the link line: the exe then dies
+// with 0xC0000005 the first time a thread parks, before anything is logged
+// (https://github.com/rust-lang/rust/issues/165915). Referencing them from this crate's
+// own object binds them to synchronization.lib before any dependency is linked.
+#[cfg(all(windows, feature = "pcap"))]
+mod synch_imports {
+    use std::ffi::c_void;
+
+    #[link(name = "synchronization")]
+    unsafe extern "system" {
+        fn WaitOnAddress(address: *const c_void, compare: *const c_void, size: usize, ms: u32)
+        -> i32;
+        fn WakeByAddressSingle(address: *const c_void);
+        fn WakeByAddressAll(address: *const c_void);
+    }
+
+    #[used]
+    static WAIT: unsafe extern "system" fn(*const c_void, *const c_void, usize, u32) -> i32 =
+        WaitOnAddress;
+    #[used]
+    static WAKE: [unsafe extern "system" fn(*const c_void); 2] =
+        [WakeByAddressSingle, WakeByAddressAll];
+}
+
 fn main() -> anyhow::Result<()> {
     let _guard = tracing_init()?;
 
