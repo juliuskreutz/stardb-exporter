@@ -31,7 +31,7 @@ jobs:
       - name: Get Npcap Sdk
         run: |
           curl https://npcap.com/dist/npcap-sdk-1.16.zip -o sdk.zip
-          unzip sdk.zip
+          Expand-Archive sdk.zip -DestinationPath . -Force
 
       - name: Build npcap version
         uses: actions-rs/cargo@v1
