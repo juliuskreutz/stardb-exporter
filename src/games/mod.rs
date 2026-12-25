@@ -22,6 +22,8 @@ compile_error!("at most one of the features \"pktmon\" or \"pcap\" must be enabl
 
 pub use self::error::{ErrorReport, ExportError};
 use crate::app::{Message, State};
+#[cfg(feature = "pktmon")]
+use crate::pcapng::is_udp_on;
 use crate::pcapng::{CaptureFile, CaptureLog, CaptureSummary, read_capture};
 use regex::Regex;
 
@@ -32,6 +34,23 @@ const POLL_INTERVAL: Duration = Duration::from_millis(250);
 /// How long a live run stays quiet about something looking wrong. The exporter is
 /// started before the game, so waiting for a while is normal.
 const WARNING_DELAY: Duration = Duration::from_secs(60);
+
+/// Set once packets were lost, for the next runs to capture without a filter and
+/// without pktmon's size limit. Both can lose packets, and only a run without
+/// either is sure to avoid them: without the filter, more large packets get
+/// through, which then run into the limit.
+///
+/// To apply a filter, PktMon.sys reads a packet's headers with `NdisGetDataBuffer`
+/// and no storage to copy them to, which fails when they aren't contiguous in
+/// memory. It then marks the packet as filtered out at every capture point, without
+/// counting it as missed. Without a filter it never reads them. That does mean
+/// getting all of the system's traffic, so it isn't the default.
+///
+/// The size limit is a problem when Windows merges received packets into larger
+/// ones. Lifting it patches `PktMonApi.dll` in this process's memory, which
+/// antivirus software may not like, so it isn't the default either.
+#[cfg(feature = "pktmon")]
+static AVOID_PACKET_LOSS: AtomicBool = AtomicBool::new(false);
 
 /// How many times in a row a capture may fail right after opening before giving
 /// up on it.
@@ -222,6 +241,72 @@ impl<'a> PacketStream<'a> {
     }
 }
 
+/// What a capture got from each of pktmon's components, logged once it's over. A
+/// packet comes by once for every component it passes through.
+#[cfg(feature = "pktmon")]
+#[derive(Default)]
+struct CaptureCounts {
+    total: usize,
+    /// The game's packets by component, and the size of the largest one.
+    ours: std::collections::BTreeMap<u16, (usize, usize)>,
+}
+
+#[cfg(feature = "pktmon")]
+impl CaptureCounts {
+    fn add(&mut self, component: u16, len: usize, is_ours: bool) {
+        self.total += 1;
+        if is_ours {
+            let (count, largest) = self.ours.entry(component).or_default();
+            *count += 1;
+            *largest = len.max(*largest);
+        }
+    }
+}
+
+#[cfg(feature = "pktmon")]
+impl Drop for CaptureCounts {
+    fn drop(&mut self) {
+        tracing::info!(
+            total = self.total,
+            "Game packets by component (count, largest): {:?}",
+            self.ours
+        );
+    }
+}
+
+/// Log what may have to do with packets getting lost: the Windows build, whether
+/// UDP receive offload merges packets, and the adapters and their drivers.
+#[cfg(feature = "pktmon")]
+fn log_network_setup() {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x08000000;
+
+    // By their full path: this runs as administrator, and a bare name may find
+    // something else first, like what's in the exporter's folder.
+    let windows = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string());
+    // Logs get attached to tickets, which don't need the adapters' MAC addresses.
+    let mac_address = Regex::new("(?:[0-9A-Fa-f]{2}[-:]){5}[0-9A-Fa-f]{2}").unwrap();
+
+    for (program, args) in [
+        ("cmd.exe", "/c ver"),
+        ("netsh.exe", "int udp show global"),
+        ("PktMon.exe", "list"),
+    ] {
+        match std::process::Command::new(format!(r"{windows}\System32\{program}"))
+            .args(args.split(' '))
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+        {
+            Ok(output) => {
+                let output = String::from_utf8_lossy(&output.stdout);
+                let output = mac_address.replace_all(output.trim(), "<MAC address>");
+                tracing::info!("{program} {args}:\n{output}");
+            }
+            Err(e) => tracing::warn!("Could not run {program} {args}: {e}"),
+        }
+    }
+}
+
 fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
     payload
         .downcast_ref::<&str>()
@@ -314,6 +399,12 @@ impl Game {
                 Ok(Err(e)) => errors.push(e.to_string()),
                 Err(payload) => errors.push(panic_message(&*payload)),
             }
+        }
+
+        #[cfg(feature = "pktmon")]
+        if outcome.as_ref().err() == Some(&ExportError::PacketsLost) {
+            AVOID_PACKET_LOSS.store(true, Ordering::Relaxed);
+            log_network_setup();
         }
 
         match outcome {
@@ -781,14 +872,30 @@ impl Game {
         let port_range = self.ports();
         // let packet_filter = format!("udp portrange {}-{}", port_range.0, port_range.1);
 
-        tracing::info!("Running exporter with pktmon...");
+        let avoid_packet_loss = AVOID_PACKET_LOSS.load(Ordering::Relaxed);
+        tracing::info!(avoid_packet_loss, "Running exporter with pktmon...");
+        let options = pktmon::RealTimeOptions {
+            // With 9000, pktmon refuses what's too large, and counts it, rather than
+            // cutting it off.
+            truncation_size: if avoid_packet_loss {
+                pktmon::PATCHED_MAX_TRUNCATION_SIZE
+            } else {
+                9000
+            },
+            lift_size_limits: avoid_packet_loss,
+            ..Default::default()
+        };
+        let mut counts = CaptureCounts::default();
 
         let mut restarts = 0;
 
         while !run.is_stopped() {
-            let mut capture = pktmon::Capture::new()?;
+            let mut capture = pktmon::Capture::with_options(options)?;
 
             for port in [port_range.0, port_range.1] {
+                if avoid_packet_loss {
+                    break;
+                }
                 capture.add_filter(pktmon::filter::PktMonFilter {
                     name: "UDP Filter".to_string(),
                     transport_protocol: Some(pktmon::filter::TransportProtocol::UDP),
@@ -817,15 +924,22 @@ impl Game {
             let mut has_captured = false;
             capture.start()?;
 
-            loop {
+            // Ends with `None` if the capture failed right away.
+            let result = loop {
                 if run.is_stopped() {
-                    capture.stop()?;
-                    return Ok(());
+                    break Some(Ok(()));
                 }
 
                 match capture.next_packet_timeout(POLL_INTERVAL) {
                     Ok(packet) => {
-                        let payload = packet.payload.to_vec().clone();
+                        has_captured = true;
+                        let payload = packet.payload.to_vec();
+                        let is_ours = !avoid_packet_loss || is_udp_on(payload, port_range);
+                        counts.add(packet.component_id, payload.len(), is_ours);
+                        if !is_ours {
+                            continue;
+                        }
+                        let payload = payload.clone();
                         let timestamp_ns = std::time::SystemTime::now()
                             .duration_since(std::time::UNIX_EPOCH)
                             .unwrap_or_default()
@@ -836,18 +950,29 @@ impl Game {
                             timestamp_ms: timestamp_ns / 1_000_000,
                         });
                         if sent.is_err() {
-                            capture.stop()?;
-                            return Ok(());
+                            break Some(Ok(()));
                         }
-                        has_captured = true;
                     }
                     Err(mpsc::RecvTimeoutError::Timeout) => {
                         has_captured = true;
                         continue;
                     }
-                    Err(_) if !has_captured => break,
-                    Err(e) => return Err(anyhow::anyhow!("{e}")),
+                    Err(_) if !has_captured => break None,
+                    Err(e) => break Some(Err(anyhow::anyhow!("{e}"))),
                 }
+            };
+
+            let stats = capture.stats();
+            tracing::info!("Capture ended: {stats:?}");
+            if stats.oversized > 0 {
+                AVOID_PACKET_LOSS.store(true, Ordering::Relaxed);
+            }
+
+            if let Some(result) = result {
+                if result.is_ok() {
+                    capture.stop()?;
+                }
+                return result;
             }
 
             restarts += 1;

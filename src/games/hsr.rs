@@ -24,6 +24,7 @@ impl From<SniffError> for ExportError {
             },
             SniffError::SessionSeedMissing => Self::SessionSeedMissing,
             SniffError::SessionKeyLost => Self::SessionKeyLost,
+            SniffError::PacketsLost => Self::PacketsLost,
         }
     }
 }

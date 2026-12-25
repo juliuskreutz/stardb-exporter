@@ -448,8 +448,8 @@ dependencies = [
 
 [[package]]
 name = "auto-artifactarium"
-version = "2.0.0"
-source = "git+https://github.com/hashblen/auto-artifactarium#7cd32914fa58f501c6e91fee1f0cf7782eccdda5"
+version = "3.0.0"
+source = "git+https://github.com/hashblen/auto-artifactarium#d1917ed36651fc6786d19906fa7c2be3e83f59b0"
 dependencies = [
  "base64",
  "etherparse",
@@ -463,8 +463,8 @@ dependencies = [
 
 [[package]]
 name = "auto-discipher"
-version = "2.2.0"
-source = "git+https://github.com/hashblen/auto-discipher#868974f55669f2e3f478160586aab05cfc683d1a"
+version = "3.0.0"
+source = "git+https://github.com/hashblen/auto-discipher#ed645abaf398e9659c8c4984193e79761418863b"
 dependencies = [
  "base64",
  "etherparse",
@@ -478,8 +478,8 @@ dependencies = [
 
 [[package]]
 name = "auto-reliquary"
-version = "2.0.0"
-source = "git+https://github.com/hashblen/auto-reliquary#e4e04475697ec578e38533d6f012454674a301a9"
+version = "3.0.0"
+source = "git+https://github.com/hashblen/auto-reliquary#f2535f4ec68b1d57704d319cc69f746a52ca54ba"
 dependencies = [
  "base64",
  "etherparse",
@@ -1411,7 +1411,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2647,7 +2647,7 @@ version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7957b9740744892f114936ab4a57b3f487491bbeafaf8083688b16841a4240e5"
 dependencies = [
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3301,8 +3301,7 @@ checksum = "19f132c84eca552bf34cab8ec81f1c1dcc229b811638f9d283dceabe58c5569e"
 [[package]]
 name = "pktmon"
 version = "0.6.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "138ba8229225b0334707e461dee957b8bbb0ca61c9be21d773991443e4364a08"
+source = "git+https://github.com/hashblen/pktmon?branch=realtime-options#b44bc3f440fe5772d19e39703eadc64dcf1a35a8"
 dependencies = [
  "async-stream",
  "cidr",
@@ -3827,7 +3826,7 @@ dependencies = [
  "errno 0.3.14",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4242,7 +4241,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a766e1110788c36f4fa1c2b71b387a7815aa65f88ce0229841826633d93723e"
 dependencies = [
  "libc",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4289,7 +4288,7 @@ checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 
 [[package]]
 name = "stardb-exporter"
-version = "2.27.0"
+version = "2.28.0"
 dependencies = [
  "anyhow",
  "arboard",
@@ -4396,7 +4395,7 @@ dependencies = [
  "getrandom 0.3.4",
  "once_cell",
  "rustix 1.1.4",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4787,7 +4786,7 @@ checksum = "f2f6fb2847f6742cd76af783a2a2c49e9375d0a111c7bef6f71cd9e738c72d6e"
 dependencies = [
  "memoffset",
  "tempfile",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -5438,7 +5437,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

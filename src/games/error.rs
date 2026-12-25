@@ -12,6 +12,8 @@ pub enum ExportError {
     SessionSeedMissing,
     BruteforceFailed,
     SessionKeyLost,
+    /// The game received packets that the capture missed.
+    PacketsLost,
     /// The packets ran out before any achievements came by.
     CaptureEnded,
     #[cfg_attr(feature = "pktmon", allow(dead_code))]
@@ -97,6 +99,27 @@ impl ExportError {
                     "This can happen when the game reconnects while it's being read.".to_string(),
                 );
                 report.steps = restart_steps();
+            }
+            Self::PacketsLost => {
+                report.title = "Some of the game's packets weren't captured".to_string();
+                report.detail = Some(
+                    "The game received them, but the exporter never got to see them.".to_string(),
+                );
+                report.steps = restart_steps();
+                #[cfg(feature = "pktmon")]
+                report.steps.insert(
+                    2,
+                    "This time the exporter captures in another way, which may get them all."
+                        .to_string(),
+                );
+                report.steps.push(
+                    "If it keeps happening on Wi-Fi, use an Ethernet cable if you can.".to_string(),
+                );
+                #[cfg(feature = "pktmon")]
+                report.steps.push(
+                    "Otherwise, try the pcap version of the exporter, which captures packets differently."
+                        .to_string(),
+                );
             }
             Self::CaptureEnded => {
                 report.title = "Stopped receiving packets before any achievements".to_string();

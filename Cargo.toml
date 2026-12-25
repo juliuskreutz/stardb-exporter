@@ -1,14 +1,14 @@
 [package]
 name = "stardb-exporter"
-version = "2.27.0"
+version = "2.28.0"
 edition = "2024"
 
 [dependencies]
 anyhow = "1.0.102"
 arboard = "3.6.1"
-auto-artifactarium = { git = "https://github.com/hashblen/auto-artifactarium", version = "2.0.0" }
-auto-discipher = { git = "https://github.com/hashblen/auto-discipher", version = "2.2.0" }
-auto-reliquary = { git = "https://github.com/hashblen/auto-reliquary", version = "2.0.0" }
+auto-artifactarium = { git = "https://github.com/hashblen/auto-artifactarium", version = "3.0.0" }
+auto-discipher = { git = "https://github.com/hashblen/auto-discipher", version = "3.0.0" }
+auto-reliquary = { git = "https://github.com/hashblen/auto-reliquary", version = "3.0.0" }
 base64 = "0.22.1"
 eframe = { version = "0.33.3", features = ["persistence"] }
 egui = "0.33.3"
@@ -29,7 +29,7 @@ open = "5.3.4"
 tracing = "0.1.44"
 tracing-subscriber = "0.3.23"
 tracing-appender = "0.2.5"
-pktmon = { version = "0.6.2", optional = true }
+pktmon = { git = "https://github.com/hashblen/pktmon", branch = "realtime-options", version = "0.6.2", optional = true }
 windows = { version = "0.62.2", features = [
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",

@@ -89,6 +89,36 @@ fn raw_ip_gets_an_ethernet_header() {
 }
 
 #[test]
+fn only_udp_on_the_given_ports_matches() {
+    let ip = |protocol: u8, source: u16, destination: u16| {
+        let mut ip = vec![0x45, 0, 0, 28, 0, 0, 0, 0, 64, protocol, 0, 0];
+        ip.extend_from_slice(&[1, 1, 1, 1, 2, 2, 2, 2]);
+        ip.extend_from_slice(&source.to_be_bytes());
+        ip.extend_from_slice(&destination.to_be_bytes());
+        ip.extend_from_slice(&[0, 8, 0, 0]);
+        ip
+    };
+    let ethernet = |ip: Vec<u8>| ethernet_frame(LINK_RAW, &ip).unwrap();
+    let wifi = |ip: Vec<u8>| {
+        // A QoS data frame, with its two more header bytes.
+        let mut frame = vec![0x88];
+        frame.resize(26, 0);
+        frame.extend_from_slice(&[0xaa, 0xaa, 0x03, 0, 0, 0, 0x08, 0x00]);
+        frame.extend_from_slice(&ip);
+        frame
+    };
+    let ports = (22101, 22102);
+
+    assert!(is_udp_on(&ethernet(ip(17, 22101, 5000)), ports));
+    assert!(is_udp_on(&ethernet(ip(17, 5000, 22102)), ports));
+    assert!(is_udp_on(&wifi(ip(17, 22101, 5000)), ports));
+    assert!(!is_udp_on(&ethernet(ip(17, 443, 5000)), ports));
+    assert!(!is_udp_on(&ethernet(ip(6, 22101, 5000)), ports));
+    assert!(!is_udp_on(&[0x08, 0x00], ports));
+    assert!(!is_udp_on(&[], ports));
+}
+
+#[test]
 fn a_cut_off_file_keeps_what_came_before() {
     let mut file = section_header();
     file.extend(interface(LINK_ETHERNET, &[]));

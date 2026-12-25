@@ -429,6 +429,18 @@ impl CaptureSummary {
     }
 }
 
+/// Whether a frame is UDP from or to one of these ports.
+#[cfg_attr(feature = "pcap", allow(dead_code))]
+pub fn is_udp_on(frame: &[u8], ports: (u16, u16)) -> bool {
+    ip_packet(frame)
+        .and_then(|(_, ip)| udp_ports(ip))
+        .is_some_and(|(source, destination)| {
+            [source, destination]
+                .iter()
+                .any(|port| (ports.0..=ports.1).contains(port))
+        })
+}
+
 /// The IP packet in a frame, and whether that frame was a raw 802.11 one. On Wi-Fi,
 /// pktmon reports each received packet several times, as both.
 fn ip_packet(frame: &[u8]) -> Option<(bool, &[u8])> {
