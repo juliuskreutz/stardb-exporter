@@ -1,0 +1,58 @@
+name: Update HSR Key
+
+# Adds the key of a new StarRail version to keys/hsr.json, which exporters download
+# from master. The servers only give it out once the maintenance is over, so this
+# keeps trying until then.
+on:
+  schedule:
+    - cron: "7,37 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: update-hsr-key
+
+jobs:
+  update:
+    name: Update
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout Source Code
+        uses: actions/checkout@v4
+        with:
+          ref: master
+
+      # 3.14 is the first with zstd, which the game's files are compressed with
+      - name: Get Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+
+      - name: Check for a new build
+        id: check
+        run: python .github/scripts/update_hsr_key.py --check
+
+      - name: Install ec2b
+        if: steps.check.outputs.new == 'true'
+        run: pip install git+https://github.com/GrownNed/ec2b.py@aafdd4c162e874353c05c067eee169faa1314f5b
+
+      - name: Get the key
+        id: key
+        if: steps.check.outputs.new == 'true'
+        run: python .github/scripts/update_hsr_key.py
+
+      - name: Push
+        if: steps.key.outputs.message
+        env:
+          MESSAGE: ${{ steps.key.outputs.message }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add keys/hsr.json .github/hsr-build.json
+          git commit -m "$MESSAGE"
+          git pull --rebase
+          git push
