@@ -59,27 +59,45 @@ jobs:
   build-linux:
     name: Build Linux
     runs-on: ubuntu-latest
+    # The build needs at least the glibc it was linked against. This has 2.28, from
+    # 2018, so that it runs on about any distribution.
+    container: almalinux:8
 
     steps:
       - name: Checkout Source Code
         uses: actions/checkout@v4
 
-      - name: Install libpcap
-        run: sudo apt-get update && sudo apt-get install -y libpcap-dev
+      - name: Install Build Tools
+        run: dnf install -y gcc gcc-c++ make flex bison
 
       - name: Get Rust Toolchain
-        uses: actions-rs/toolchain@v1
-        with:
-          toolchain: stable
+        run: |
+          curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      # Distributions don't agree on what libpcap.so is called. Their static
+      # libraries need others in turn, like D-Bus, so this builds one that doesn't.
+      - name: Build static libpcap
+        run: |
+          curl -fsSL https://www.tcpdump.org/release/libpcap-1.10.5.tar.gz | tar xz
+          cd libpcap-1.10.5
+          ./configure --disable-shared --disable-dbus --disable-rdma --disable-usb --disable-bluetooth --without-libnl
+          make -j"$(nproc)" libpcap.a
+          mkdir ../libpcap
+          cp libpcap.a ../libpcap
 
       - name: Build
-        uses: actions-rs/cargo@v1
-        with:
-          command: build
-          args: --release --features pcap
+        run: cargo build --release --features pcap
+        env:
+          LIBPCAP_LIBDIR: ${{ github.workspace }}/libpcap
 
-      - name: Cap Net Raw
-        run: sudo setcap CAP_NET_RAW=+ep target/release/stardb-exporter
+      - name: Check Linked Libraries
+        run: |
+          readelf -d target/release/stardb-exporter | grep NEEDED
+          if readelf -d target/release/stardb-exporter | grep -E 'NEEDED.*lib(pcap|ssl|crypto)'; then
+            echo "These should not be needed at runtime"
+            exit 1
+          fi
 
       - name: Upload Artifact
         uses: actions/upload-artifact@v4
@@ -94,9 +112,6 @@ jobs:
     steps:
       - name: Checkout Source Code
         uses: actions/checkout@v4
-
-      - name: Install libpcap
-        run: brew update && brew install libpcap
 
       - name: Get Rust Toolchain
         uses: actions-rs/toolchain@v1
@@ -144,7 +159,7 @@ jobs:
           zip stardb-exporter-v${{ steps.cargo-get.outputs.metadata }}-x86_64-unknown-linux-gnu.zip stardb-exporter
           cp macos/stardb-exporter stardb-exporter
           cp stardb-exporter stardb-exporter-macos
-          zip stardb-exporter-v${{ steps.cargo-get.outputs.metadata }}-x86_64-apple-darwin.zip stardb-exporter
+          zip stardb-exporter-v${{ steps.cargo-get.outputs.metadata }}-aarch64-apple-darwin.zip stardb-exporter
 
       - name: Release
         uses: marvinpinto/action-automatic-releases@latest
@@ -161,4 +176,4 @@ jobs:
             stardb-exporter-pktmon-v${{ steps.cargo-get.outputs.metadata }}-x86_64-pc-windows-msvc.zip
             stardb-exporter-pcap-v${{ steps.cargo-get.outputs.metadata }}-x86_64-pc-windows-msvc.zip
             stardb-exporter-v${{ steps.cargo-get.outputs.metadata }}-x86_64-unknown-linux-gnu.zip
-            stardb-exporter-v${{ steps.cargo-get.outputs.metadata }}-x86_64-apple-darwin.zip
+            stardb-exporter-v${{ steps.cargo-get.outputs.metadata }}-aarch64-apple-darwin.zip

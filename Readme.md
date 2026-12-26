@@ -15,8 +15,8 @@ This method will not work on any kind of VPN
 - Download and install pcap
   - Windows: [Npcap Installer](https://npcap.com/#download) (Ensure `Install Npcap in WinPcap API-compatible mode` is ticked) \
     **Also ensure, that you're using the latest version of Npcap**
-  - Linux: Figure it out, lol. The package should be called libpcap
-  - Macos: Use brew https://formulae.brew.sh/formula/libpcap
+  - Linux: Nothing to install, it comes with the exporter
+  - Macos: Nothing to install, it comes with macOS
 
 - Note for WiFi users:
   - Windows: During Npcap installation, ensure `Support raw 802.11 traffic (and monitor mode) for wireless adapters` is ticked.
