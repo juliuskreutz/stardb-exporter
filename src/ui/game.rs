@@ -40,36 +40,36 @@ pub fn show(ui: &mut egui::Ui, app: &App) {
         }
     }
 
-    ui.add_space(8.0);
-
-    ui.collapsing("Debug", |ui| {
-        if ui.button("Load capture").clicked()
-            && let Some(path) = rfd::FileDialog::new()
-                .add_filter("Packet capture", &["pcapng"])
-                .add_filter("All files", &["*"])
-                .pick_file()
-        {
-            app.message_tx.send(Message::StartReplay(path)).unwrap();
-        }
-    });
+    if ui
+        .button("Load capture")
+        .on_hover_text("Read achievements from a .pcap or .pcapng file")
+        .clicked()
+        && let Some(path) = rfd::FileDialog::new()
+            .add_filter("Packet capture", &["pcapng", "pcap"])
+            .add_filter("All files", &["*"])
+            .pick_file()
+    {
+        app.message_tx.send(Message::StartReplay(path)).unwrap();
+    }
 }
 
-/// What was found in a loaded capture.
+/// What was in a run's packets, out of the way unless something went wrong.
 pub fn capture_report(ui: &mut egui::Ui, report: &str, app: &App) {
-    ui.separator();
-    ui.label(egui::RichText::new("Capture report").strong());
+    ui.add_space(8.0);
 
-    if ui.button("Copy report").clicked() {
-        if let Err(e) = arboard::Clipboard::new().and_then(|mut c| c.set_text(report)) {
-            app.message_tx
-                .send(Message::Toast(egui_notify::Toast::error(format!("{e}"))))
-                .unwrap();
-        } else {
-            app.message_tx
-                .send(Message::Toast(egui_notify::Toast::success("Copied")))
-                .unwrap();
+    ui.collapsing("Capture report", |ui| {
+        if ui.button("Copy report").clicked() {
+            if let Err(e) = arboard::Clipboard::new().and_then(|mut c| c.set_text(report)) {
+                app.message_tx
+                    .send(Message::Toast(egui_notify::Toast::error(format!("{e}"))))
+                    .unwrap();
+            } else {
+                app.message_tx
+                    .send(Message::Toast(egui_notify::Toast::success("Copied")))
+                    .unwrap();
+            }
         }
-    }
 
-    ui.label(egui::RichText::new(report).monospace());
+        ui.label(egui::RichText::new(report).monospace());
+    });
 }

@@ -1,19 +1,19 @@
 use super::*;
 use crate::pcapng::CapturedPacket;
 
-fn stream_of<'a>(packets: Vec<Packet>, run: &'a RunHandle) -> PacketStream<'a> {
+fn stream_of(game: Game, packets: Vec<Packet>, run: &RunHandle) -> PacketStream<'_> {
     let (tx, rx) = mpsc::channel();
     for packet in packets {
         tx.send(packet).unwrap();
     }
-    PacketStream::new(rx, run, None)
+    PacketStream::new(game, rx, run, None)
 }
 
 #[test]
 fn stopping_while_waiting_on_a_packet_is_not_running_out_of_them() {
     let (tx, rx) = mpsc::channel::<Packet>();
     let run = RunHandle::default();
-    let mut stream = PacketStream::new(rx, &run, None);
+    let mut stream = PacketStream::new(Game::Hsr, rx, &run, None);
 
     // The way a stop plays out: the flag is set, then the captures exit, all
     // while the stream is past checking the flag and waiting on the channel.
@@ -44,6 +44,69 @@ fn hsr_asks_to_wait_for_an_update_but_the_others_do_not() {
     assert!(mentions_update(Game::Hsr));
     assert!(!mentions_update(Game::Gi));
     assert!(!mentions_update(Game::Zzz));
+}
+
+#[test]
+fn a_loaded_capture_asks_for_a_new_one_instead_of_another_run() {
+    let missing_key = |saw_handshake| ExportError::KeyMissing {
+        version: Some(1),
+        saw_handshake,
+    };
+    for error in [
+        missing_key(true),
+        missing_key(false),
+        ExportError::PacketsLost,
+        ExportError::CaptureEnded,
+    ] {
+        let report = error.file_report(Game::Hsr);
+        assert!(!report.can_retry && !report.support);
+        assert!(report.steps.iter().any(|step| step.contains("new capture")));
+        assert!(!report.steps.iter().any(|step| step.contains("Try again")));
+    }
+
+    let steps = missing_key(true).file_report(Game::Hsr).steps;
+    assert!(steps.last().unwrap().contains("exporter update"));
+
+    // A new capture doesn't help with the internet being down.
+    let steps = ExportError::AchievementIds(String::new())
+        .file_report(Game::Hsr)
+        .steps;
+    assert!(!steps.iter().any(|step| step.contains("new capture")));
+}
+
+#[test]
+fn the_report_covers_packets_the_sniffer_did_not_get_to() {
+    let udp = |source: u16, timestamp_ms: u64| {
+        let mut data = vec![0; 12];
+        data.extend_from_slice(&[0x08, 0x00]);
+        data.extend_from_slice(&[0x45, 0, 0, 28, 0, 0, 0, 0, 64, 17, 0, 0]);
+        data.extend_from_slice(&[1, 1, 1, 1, 2, 2, 2, 2]);
+        data.extend_from_slice(&source.to_be_bytes());
+        data.extend_from_slice(&[0x13, 0x88, 0, 8, 0, 0]);
+        Packet { data, timestamp_ms }
+    };
+    let run = RunHandle::default();
+    let packets = vec![udp(23301, 1000), udp(443, 2000), udp(23301, 4500)];
+    let mut stream = stream_of(Game::Hsr, packets, &run);
+
+    assert!(matches!(stream.next(None), Received::Packet(_)));
+    stream.count_rest();
+
+    let report = Game::Hsr.capture_report(
+        "test",
+        false,
+        &BTreeMap::new(),
+        &stream.progress,
+        &Err(ExportError::CaptureEnded),
+    );
+    for line in [
+        "Packets: 3 over 3.5s",
+        "Ethernet: 2 received, 0 sent",
+        "Other ports: {443: 1}",
+        "Packets read: 1 of 3",
+    ] {
+        assert!(report.lines().any(|l| l == line), "{line} in\n{report}");
+    }
 }
 
 // The rest need real captures, which hold login data and don't belong in the
@@ -137,21 +200,11 @@ fn captures_give_the_expected_achievements() {
         let (name, game_name) = (&line[0], &line[1]);
         let game = game_named(game_name);
         let file = capture(name);
-        let summary = CaptureSummary::new(&file, game.ports());
-        let total = file.packets.len();
-        let (truncated, unsupported) = (file.truncated, Vec::new());
+        let (truncated, unsupported) = (file.truncated, file.unsupported_links.clone());
         let (outcome, progress) = game.replay_packets(&game_ids(game_name), file, &run);
         println!(
             "{}\n",
-            game.capture_report(
-                name,
-                total,
-                truncated,
-                &unsupported,
-                &summary,
-                &progress,
-                &outcome
-            )
+            game.capture_report(name, truncated, &unsupported, &progress, &outcome)
         );
 
         let achievements = outcome.unwrap();
@@ -214,7 +267,7 @@ fn a_capture_without_a_matching_key_says_so() {
         let game = game_named(game_name);
         let ids = game_ids(game_name);
         let packets = as_packets(capture(name).packets);
-        let mut stream = stream_of(packets, &run);
+        let mut stream = stream_of(game, packets, &run);
         let outcome = match game {
             Game::Zzz => zzz::sniff_with_keys(vec![vec![0; 16]], &ids, &mut stream),
             Game::Gi => gi::sniff_with_keys(Default::default(), &ids, &mut stream),

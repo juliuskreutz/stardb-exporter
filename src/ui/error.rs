@@ -8,7 +8,7 @@ pub fn show(ui: &mut egui::Ui, s: &str) {
     ui.label(format!("Error: {s}"));
 }
 
-pub fn show_report(ui: &mut egui::Ui, report: &ErrorReport, app: &App) {
+pub fn show_report(ui: &mut egui::Ui, report: &ErrorReport, capture_report: &str, app: &App) {
     egui::ScrollArea::vertical().show(ui, |ui| {
         ui.label(egui::RichText::new(&report.title).heading());
 
@@ -34,19 +34,17 @@ pub fn show_report(ui: &mut egui::Ui, report: &ErrorReport, app: &App) {
         ui.add_space(8.0);
 
         ui.horizontal(|ui| {
-            if report.capture_report.is_none() {
-                if ui.button("Try again").clicked() {
-                    app.message_tx.send(Message::StartRun).unwrap();
-                }
+            if report.can_retry && ui.button("Try again").clicked() {
+                app.message_tx.send(Message::StartRun).unwrap();
+            }
 
-                if ui.button("Open log folder").clicked()
-                    && let Some(dir) = pcapng::log_dir()
-                    && let Err(e) = open::that(dir)
-                {
-                    app.message_tx
-                        .send(Message::Toast(egui_notify::Toast::error(format!("{e}"))))
-                        .unwrap();
-                }
+            if ui.button("Open log folder").clicked()
+                && let Some(dir) = pcapng::log_dir()
+                && let Err(e) = open::that(dir)
+            {
+                app.message_tx
+                    .send(Message::Toast(egui_notify::Toast::error(format!("{e}"))))
+                    .unwrap();
             }
 
             if ui.button("Back").clicked() {
@@ -54,9 +52,6 @@ pub fn show_report(ui: &mut egui::Ui, report: &ErrorReport, app: &App) {
             }
         });
 
-        if let Some(capture_report) = &report.capture_report {
-            ui.add_space(8.0);
-            super::game::capture_report(ui, capture_report, app);
-        }
+        super::game::capture_report(ui, capture_report, app);
     });
 }

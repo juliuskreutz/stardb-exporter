@@ -166,6 +166,9 @@ const BLOCK_ENHANCED_PACKET: u32 = 0x00000006;
 
 const OPTION_TSRESOL: u16 = 9;
 
+const PCAP_HEADER_LEN: usize = 24;
+const PCAP_PACKET_HEADER_LEN: usize = 16;
+
 const LINK_ETHERNET: u16 = 1;
 const LINK_RAW: u16 = 101;
 const LINK_IPV4: u16 = 228;
@@ -185,6 +188,15 @@ pub struct CaptureFile {
     pub truncated: bool,
     /// Packets dropped because of what their interface captures.
     pub unsupported_links: BTreeMap<u16, usize>,
+}
+
+impl CaptureFile {
+    fn push(&mut self, link: u16, timestamp_ms: u64, data: &[u8]) {
+        match ethernet_frame(link, data) {
+            Some(data) => self.packets.push(CapturedPacket { timestamp_ms, data }),
+            None => *self.unsupported_links.entry(link).or_default() += 1,
+        }
+    }
 }
 
 struct Interface {
@@ -224,16 +236,59 @@ fn ethernet_frame(link: u16, data: &[u8]) -> Option<Vec<u8>> {
     }
 }
 
+/// Read a .pcapng or a classic .pcap file, going by its content rather than its name.
 pub fn read_capture(bytes: &[u8]) -> anyhow::Result<CaptureFile> {
+    // The magic number of a .pcap gives away both its byte order and whether its
+    // timestamps are in microseconds or nanoseconds.
     match bytes.first_chunk::<4>() {
-        Some(&[0x0a, 0x0d, 0x0d, 0x0a]) => {}
-        Some(&[0xa1, 0xb2, 0xc3, 0xd4] | &[0xd4, 0xc3, 0xb2, 0xa1])
-        | Some(&[0xa1, 0xb2, 0x3c, 0x4d] | &[0x4d, 0x3c, 0xb2, 0xa1]) => {
-            anyhow::bail!("This is a classic .pcap file. Only .pcapng files can be loaded")
+        Some([0x0a, 0x0d, 0x0d, 0x0a]) => read_pcapng(bytes),
+        Some([0xd4, 0xc3, 0xb2, 0xa1]) => read_pcap(bytes, false, 1_000),
+        Some([0xa1, 0xb2, 0xc3, 0xd4]) => read_pcap(bytes, true, 1_000),
+        Some([0x4d, 0x3c, 0xb2, 0xa1]) => read_pcap(bytes, false, 1_000_000),
+        Some([0xa1, 0xb2, 0x3c, 0x4d]) => read_pcap(bytes, true, 1_000_000),
+        _ => anyhow::bail!("This is not a .pcapng or .pcap file"),
+    }
+}
+
+fn read_pcap(bytes: &[u8], big_endian: bool, units_per_ms: u32) -> anyhow::Result<CaptureFile> {
+    let read_u32 = |b: &[u8]| {
+        let b = [b[0], b[1], b[2], b[3]];
+        if big_endian {
+            u32::from_be_bytes(b)
+        } else {
+            u32::from_le_bytes(b)
         }
-        _ => anyhow::bail!("This is not a .pcapng file"),
+    };
+
+    let Some((header, mut rest)) = bytes.split_at_checked(PCAP_HEADER_LEN) else {
+        anyhow::bail!("The file ends in the middle of its header");
+    };
+    // The upper half of this field is about checksums, not the link type.
+    let link = read_u32(&header[20..24]) as u16;
+
+    let mut capture = CaptureFile::default();
+
+    while !rest.is_empty() {
+        let Some((head, after)) = rest.split_at_checked(PCAP_PACKET_HEADER_LEN) else {
+            capture.truncated = true;
+            break;
+        };
+        let captured_len = read_u32(&head[8..12]) as usize;
+        let Some((data, after)) = after.split_at_checked(captured_len) else {
+            capture.truncated = true;
+            break;
+        };
+
+        let timestamp_ms = u64::from(read_u32(&head[..4])) * 1000
+            + u64::from(read_u32(&head[4..8]) / units_per_ms);
+        capture.push(link, timestamp_ms, data);
+        rest = after;
     }
 
+    Ok(capture)
+}
+
+fn read_pcapng(bytes: &[u8]) -> anyhow::Result<CaptureFile> {
     let mut capture = CaptureFile::default();
     let mut interfaces: Vec<Interface> = Vec::new();
     let mut big_endian = false;
@@ -332,15 +387,7 @@ pub fn read_capture(bytes: &[u8]) -> anyhow::Result<CaptureFile> {
                 };
 
                 last_timestamp_ms = timestamp_ms(raw, interface.units_per_second);
-                match ethernet_frame(interface.link, data) {
-                    Some(data) => capture.packets.push(CapturedPacket {
-                        timestamp_ms: last_timestamp_ms,
-                        data,
-                    }),
-                    None => {
-                        *capture.unsupported_links.entry(interface.link).or_default() += 1;
-                    }
-                }
+                capture.push(interface.link, last_timestamp_ms, data);
             }
             BLOCK_SIMPLE_PACKET if body.len() >= 4 => {
                 let Some(interface) = interfaces.first() else {
@@ -354,15 +401,7 @@ pub fn read_capture(bytes: &[u8]) -> anyhow::Result<CaptureFile> {
                     anyhow::bail!("Malformed packet at offset {offset}");
                 };
 
-                match ethernet_frame(interface.link, data) {
-                    Some(data) => capture.packets.push(CapturedPacket {
-                        timestamp_ms: last_timestamp_ms,
-                        data,
-                    }),
-                    None => {
-                        *capture.unsupported_links.entry(interface.link).or_default() += 1;
-                    }
-                }
+                capture.push(interface.link, last_timestamp_ms, data);
             }
             _ => {}
         }
@@ -373,9 +412,10 @@ pub fn read_capture(bytes: &[u8]) -> anyhow::Result<CaptureFile> {
     Ok(capture)
 }
 
-/// What a capture contains, without decrypting anything.
+/// What a run's packets are, without decrypting anything.
 #[derive(Default)]
 pub struct CaptureSummary {
+    pub packets: usize,
     pub ethernet_received: usize,
     pub ethernet_sent: usize,
     pub wifi_received: usize,
@@ -389,41 +429,33 @@ pub struct CaptureSummary {
 }
 
 impl CaptureSummary {
-    pub fn new(capture: &CaptureFile, ports: (u16, u16)) -> Self {
-        let mut summary = Self {
-            first_timestamp_ms: capture.packets.first().map_or(0, |p| p.timestamp_ms),
-            last_timestamp_ms: capture.packets.last().map_or(0, |p| p.timestamp_ms),
-            ..Self::default()
+    /// Count a packet, with the ports of the game that is being read.
+    pub fn add(&mut self, timestamp_ms: u64, frame: &[u8], ports: (u16, u16)) {
+        if self.packets == 0 {
+            self.first_timestamp_ms = timestamp_ms;
+        }
+        self.last_timestamp_ms = timestamp_ms;
+        self.packets += 1;
+
+        let Some((wifi, (source, destination))) =
+            ip_packet(frame).and_then(|(wifi, ip)| Some((wifi, udp_ports(ip)?)))
+        else {
+            self.unreadable += 1;
+            return;
         };
 
-        for packet in &capture.packets {
-            let Some((wifi, ip)) = ip_packet(&packet.data) else {
-                summary.unreadable += 1;
-                continue;
-            };
-            let Some((source, destination)) = udp_ports(ip) else {
-                summary.unreadable += 1;
-                continue;
-            };
-
-            let is_ours = |port: u16| (ports.0..=ports.1).contains(&port);
-            let count = match (is_ours(source), is_ours(destination), wifi) {
-                (true, _, false) => &mut summary.ethernet_received,
-                (true, _, true) => &mut summary.wifi_received,
-                (false, true, false) => &mut summary.ethernet_sent,
-                (false, true, true) => &mut summary.wifi_sent,
-                (false, false, _) => summary
-                    .other_ports
-                    .entry(source.min(destination))
-                    .or_default(),
-            };
-            *count += 1;
-        }
-
-        summary
+        let is_ours = |port: u16| (ports.0..=ports.1).contains(&port);
+        let count = match (is_ours(source), is_ours(destination), wifi) {
+            (true, _, false) => &mut self.ethernet_received,
+            (true, _, true) => &mut self.wifi_received,
+            (false, true, false) => &mut self.ethernet_sent,
+            (false, true, true) => &mut self.wifi_sent,
+            (false, false, _) => self.other_ports.entry(source.min(destination)).or_default(),
+        };
+        *count += 1;
     }
 
-    /// Whether anything at all in the capture is traffic of this game.
+    /// Whether any of the packets at all are traffic of this game.
     pub fn has_game_traffic(&self) -> bool {
         self.ethernet_received + self.ethernet_sent + self.wifi_received + self.wifi_sent > 0
     }

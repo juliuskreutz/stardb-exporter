@@ -5,7 +5,7 @@ use crate::{
     games::{self, Achievements, Breakdown},
 };
 
-pub fn show(ui: &mut egui::Ui, result: &Achievements, app: &App) {
+pub fn show(ui: &mut egui::Ui, result: &Achievements, capture_report: &str, app: &App) {
     let achievements = &result.ids;
 
     let key = match app.game {
@@ -43,10 +43,12 @@ pub fn show(ui: &mut egui::Ui, result: &Achievements, app: &App) {
 
     ui.hyperlink_to("Click here to import", "https://stardb.gg/import");
 
-    // A loaded capture is usually someone else's, and syncing replaces everything
-    // on the account.
-    if result.capture_report.is_none()
-        && let Some(user) = &app.user
+    if app.user.is_some() {
+        ui.add_space(8.0);
+        ui.label("Only sync your own achievements. This replaces the ones on your account.");
+    }
+
+    if let Some(user) = &app.user
         && ui
             .button(format!("Sync to account: \"{}\"", user.username))
             .clicked()
@@ -148,9 +150,7 @@ pub fn show(ui: &mut egui::Ui, result: &Achievements, app: &App) {
         }
     }
 
-    if let Some(report) = &result.capture_report {
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            super::game::capture_report(ui, report, app);
-        });
-    }
+    egui::ScrollArea::vertical().show(ui, |ui| {
+        super::game::capture_report(ui, capture_report, app);
+    });
 }

@@ -14,10 +14,12 @@ pub enum State {
     Waiting(String),
     PullMenu,
     Game,
-    Achievements(Achievements),
+    /// What a run found, and its capture report.
+    Achievements(Achievements, String),
     Pulls(String),
     Error(String),
-    RunError(ErrorReport),
+    /// Why a run failed, and its capture report.
+    RunError(ErrorReport, String),
 }
 
 pub enum Message {
@@ -290,9 +292,13 @@ impl eframe::App for App {
                 }
                 State::Login(username, password) => ui::login::show(ui, username, password, self),
                 State::Menu => ui::menu::show(ui, self),
-                State::Achievements(achievements) => ui::achievements::show(ui, achievements, self),
+                State::Achievements(achievements, capture_report) => {
+                    ui::achievements::show(ui, achievements, capture_report, self)
+                }
                 State::Error(s) => ui::error::show(ui, s),
-                State::RunError(report) => ui::error::show_report(ui, report, self),
+                State::RunError(report, capture_report) => {
+                    ui::error::show_report(ui, report, capture_report, self)
+                }
                 State::Game => ui::game::show(ui, self),
                 State::Pulls(url) => ui::pulls::show(ui, url, self),
                 State::PullMenu => ui::pull_menu::show(ui, self),

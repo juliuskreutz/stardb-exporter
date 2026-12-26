@@ -159,7 +159,6 @@ pub fn sniff_with_keys(
     Ok(Achievements {
         ids,
         breakdown: Some(breakdown),
-        capture_report: None,
     })
 }
 

@@ -14,7 +14,7 @@ pub fn show(ctx: &egui::Context, ui: &mut egui::Ui, app: &mut App) {
         let waiting = matches!(app.state, State::Waiting(_));
 
         let heading_text = match app.state {
-            State::Game | State::Achievements(_) | State::PullMenu | State::RunError(_) => {
+            State::Game | State::Achievements(..) | State::PullMenu | State::RunError(..) => {
                 app.game.name()
             }
             _ => "Menu",
@@ -89,7 +89,7 @@ pub fn show(ctx: &egui::Context, ui: &mut egui::Ui, app: &mut App) {
 
                         if ui.button(website_job).clicked() {
                             let url = match app.state {
-                                State::Achievements(_) => app.game.achievement_url(),
+                                State::Achievements(..) => app.game.achievement_url(),
                                 State::PullMenu | State::Pulls(_) => app.game.pull_url(),
                                 _ => "https://stardb.gg".to_string(),
                             };

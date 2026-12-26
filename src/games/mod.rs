@@ -4,6 +4,7 @@ mod hsr;
 mod zzz;
 
 use std::{
+    collections::BTreeMap,
     panic::{self, AssertUnwindSafe},
     path::{Path, PathBuf},
     sync::{
@@ -67,8 +68,6 @@ pub enum Game {
 pub struct Achievements {
     pub ids: Vec<u32>,
     pub breakdown: Option<Breakdown>,
-    /// Set when these came from loading a capture rather than a live run.
-    pub capture_report: Option<String>,
 }
 
 /// How many achievements each of ZZZ's two lists had finished, if it came by.
@@ -119,6 +118,7 @@ pub struct Progress {
     pub handshakes: usize,
     pub disconnects: usize,
     pub key_stage: KeyStage,
+    pub summary: CaptureSummary,
 }
 
 pub enum Received {
@@ -133,6 +133,7 @@ pub enum Received {
 
 /// The packets of a run, and what can be told from them about how it is going.
 pub struct PacketStream<'a> {
+    ports: (u16, u16),
     packets: mpsc::Receiver<Packet>,
     run: &'a RunHandle,
     /// Where to warn the user about a live run. A capture file has nobody to warn.
@@ -145,11 +146,13 @@ pub struct PacketStream<'a> {
 
 impl<'a> PacketStream<'a> {
     fn new(
+        game: Game,
         packets: mpsc::Receiver<Packet>,
         run: &'a RunHandle,
         warnings: Option<&'a mpsc::Sender<Message>>,
     ) -> Self {
         Self {
+            ports: game.ports(),
             packets,
             run,
             warnings,
@@ -183,6 +186,7 @@ impl<'a> PacketStream<'a> {
             match self.packets.recv_timeout(timeout) {
                 Ok(packet) => {
                     self.progress.packets += 1;
+                    self.count(&packet);
                     return Received::Packet(packet);
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -193,6 +197,19 @@ impl<'a> PacketStream<'a> {
                 }
                 Err(mpsc::RecvTimeoutError::Disconnected) => return Received::Ended,
             }
+        }
+    }
+
+    fn count(&mut self, packet: &Packet) {
+        self.progress
+            .summary
+            .add(packet.timestamp_ms, &packet.data, self.ports);
+    }
+
+    /// Count what the sniffer didn't get to, for the report to cover all of a file.
+    fn count_rest(&mut self) {
+        while let Ok(packet) = self.packets.try_recv() {
+            self.count(&packet);
         }
     }
 
@@ -212,7 +229,7 @@ impl<'a> PacketStream<'a> {
             None
         } else if self.progress.packets == 0 {
             Some(
-                "No game traffic so far. Has the game been started? Disable any VPN. A game running on another device or through cloud gaming can't be read.",
+                "No game traffic so far. Has the game been started? Disable any VPN. If the game runs on another device, connect that device to this computer's hotspot. Cloud gaming can't be read.",
             )
         } else if self.progress.handshakes == 0 && self.progress.key_stage == KeyStage::None {
             // A capture that starts mid-connection never gets to decrypt anything,
@@ -248,7 +265,7 @@ impl<'a> PacketStream<'a> {
 struct CaptureCounts {
     total: usize,
     /// The game's packets by component, and the size of the largest one.
-    ours: std::collections::BTreeMap<u16, (usize, usize)>,
+    ours: BTreeMap<u16, (usize, usize)>,
 }
 
 #[cfg(feature = "pktmon")]
@@ -322,8 +339,10 @@ impl Game {
         let message_tx = message_tx.clone();
 
         thread::spawn(move || {
-            let outcome = self.run_live(&message_tx, &run);
-            let state = self.final_state(outcome, None);
+            let mut progress = Progress::default();
+            let outcome = self.run_live(&message_tx, &run, &mut progress);
+            let report = self.capture_report("live", false, &BTreeMap::new(), &progress, &outcome);
+            let state = self.final_state(outcome, report, false);
             message_tx.send(Message::RunEnded(state)).unwrap();
         });
     }
@@ -335,7 +354,7 @@ impl Game {
 
         thread::spawn(move || {
             let (outcome, report) = self.run_capture_file(&path, &run);
-            let state = self.final_state(outcome, Some(report));
+            let state = self.final_state(outcome, report, true);
             message_tx.send(Message::RunEnded(state)).unwrap();
         });
     }
@@ -343,29 +362,22 @@ impl Game {
     fn final_state(
         self,
         outcome: Result<Achievements, ExportError>,
-        capture_report: Option<String>,
+        capture_report: String,
+        from_file: bool,
     ) -> State {
+        tracing::info!("Capture report:\n{capture_report}");
+
         match outcome {
-            Ok(achievements) => State::Achievements(Achievements {
-                capture_report,
-                ..achievements
-            }),
+            Ok(achievements) => State::Achievements(achievements, capture_report),
             Err(ExportError::Cancelled) => State::Game,
             Err(e) => {
                 tracing::error!(game = self.name(), error = ?e, "Run failed");
-                let is_capture = capture_report.is_some();
-                let mut report = e.report(self);
-                report.capture_report = capture_report;
-                // Whoever loads a capture is who the ticket would go to, and there
-                // is no game of theirs to restart.
-                if is_capture {
-                    report.support = false;
-                    report.steps.clear();
-                    if e == ExportError::CaptureEnded {
-                        report.title = "The capture ended before any achievements".to_string();
-                    }
-                }
-                State::RunError(report)
+                let report = if from_file {
+                    e.file_report(self)
+                } else {
+                    e.report(self)
+                };
+                State::RunError(report, capture_report)
             }
         }
     }
@@ -374,6 +386,7 @@ impl Game {
         self,
         message_tx: &mpsc::Sender<Message>,
         run: &RunHandle,
+        progress: &mut Progress,
     ) -> Result<Achievements, ExportError> {
         let achievement_ids = self
             .achievement_ids()
@@ -386,8 +399,9 @@ impl Game {
         let (device_tx, device_rx) = mpsc::channel();
         let captures = self.start_captures(device_tx, message_tx, run)?;
 
-        let mut stream = PacketStream::new(device_rx, run, Some(message_tx));
+        let mut stream = PacketStream::new(self, device_rx, run, Some(message_tx));
         let outcome = self.sniff_guarded(&achievement_ids, &mut stream);
+        *progress = std::mem::take(&mut stream.progress);
         drop(stream);
 
         run.stop();
@@ -497,14 +511,8 @@ impl Game {
             }
         };
 
-        let summary = CaptureSummary::new(&capture, self.ports());
         let truncated = capture.truncated;
-        let unsupported: Vec<_> = capture
-            .unsupported_links
-            .iter()
-            .map(|(k, v)| (*k, *v))
-            .collect();
-        let total = capture.packets.len();
+        let unsupported = capture.unsupported_links.clone();
 
         let (outcome, progress) = match self.achievement_ids() {
             Ok(achievement_ids) => self.replay_packets(&achievement_ids, capture, run),
@@ -514,16 +522,7 @@ impl Game {
             ),
         };
 
-        let report = self.capture_report(
-            &name,
-            total,
-            truncated,
-            &unsupported,
-            &summary,
-            &progress,
-            &outcome,
-        );
-        tracing::info!("Capture report:\n{report}");
+        let report = self.capture_report(&name, truncated, &unsupported, &progress, &outcome);
         (outcome, report)
     }
 
@@ -544,22 +543,24 @@ impl Game {
         }
         drop(packet_tx);
 
-        let mut stream = PacketStream::new(packet_rx, run, None);
+        let mut stream = PacketStream::new(self, packet_rx, run, None);
         let outcome = self.sniff_guarded(achievement_ids, &mut stream);
+        stream.count_rest();
         (outcome, stream.progress)
     }
 
-    #[allow(clippy::too_many_arguments)]
+    /// What was in a run's packets and how far it got with them, for finding out
+    /// what went wrong.
     fn capture_report(
         self,
         name: &str,
-        total: usize,
         truncated: bool,
-        unsupported: &[(u16, usize)],
-        summary: &CaptureSummary,
+        unsupported: &BTreeMap<u16, usize>,
         progress: &Progress,
         outcome: &Result<Achievements, ExportError>,
     ) -> String {
+        let summary = &progress.summary;
+        let total = summary.packets;
         let (low, high) = self.ports();
         let seconds = summary
             .last_timestamp_ms
@@ -619,7 +620,7 @@ impl Game {
         }
         if !summary.has_game_traffic() {
             lines.push(format!(
-                "Warning: nothing here is traffic of this game. Is this a capture of another one? Ports seen: {:?}",
+                "Warning: none of the packets are traffic of this game. Was it another one? Ports seen: {:?}",
                 summary.other_ports.keys().collect::<Vec<_>>()
             ));
         } else {

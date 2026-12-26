@@ -113,7 +113,6 @@ pub fn sniff_with_keys(
     Ok(Achievements {
         ids: achievements,
         breakdown: None,
-        capture_report: None,
     })
 }
 

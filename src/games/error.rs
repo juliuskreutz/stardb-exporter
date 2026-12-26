@@ -39,8 +39,8 @@ pub struct ErrorReport {
     pub steps: Vec<String>,
     /// Whether to ask for a ticket if the steps don't help.
     pub support: bool,
-    /// Set when this came from loading a capture rather than a live run.
-    pub capture_report: Option<String>,
+    /// Whether a new live run could get past this.
+    pub can_retry: bool,
 }
 
 const RESTART_STEPS: [&str; 3] = [
@@ -49,18 +49,63 @@ const RESTART_STEPS: [&str; 3] = [
     "Start the game and log in.",
 ];
 
+const NEW_CAPTURE_STEPS: [&str; 4] = [
+    "Close the game completely.",
+    "Start a new capture, and only then start the game and log in.",
+    "Wait until you're fully in the game before ending the capture.",
+    "Load the new capture.",
+];
+
 fn restart_steps() -> Vec<String> {
     RESTART_STEPS.iter().map(|step| step.to_string()).collect()
 }
 
 impl ExportError {
+    /// The report for a loaded capture, where only making a new one can help.
+    pub fn file_report(&self, game: Game) -> ErrorReport {
+        let mut report = self.report(game);
+        // A ticket asks for the packets of the latest live run.
+        report.support = false;
+        report.can_retry = false;
+
+        match self {
+            Self::KeyMissing {
+                saw_handshake: false,
+                ..
+            } => {
+                report.title = "The capture started after the game".to_string();
+                report.detail =
+                    Some("The capture has to be running before the game logs in.".to_string());
+            }
+            Self::KeyMissing { .. }
+            | Self::SessionSeedMissing
+            | Self::BruteforceFailed
+            | Self::SessionKeyLost
+            | Self::PacketsLost => {}
+            Self::CaptureEnded => {
+                report.title = "The capture ended before any achievements".to_string();
+            }
+            // Nothing a new capture would change.
+            _ => return report,
+        }
+
+        let mentions_update = |step: &String| step.contains("exporter update");
+        let update_step = report.steps.pop().filter(mentions_update);
+        report.steps = NEW_CAPTURE_STEPS
+            .iter()
+            .map(|step| step.to_string())
+            .chain(update_step)
+            .collect();
+        report
+    }
+
     pub fn report(&self, game: Game) -> ErrorReport {
         let mut report = ErrorReport {
             title: String::new(),
             detail: None,
             steps: Vec::new(),
             support: true,
-            capture_report: None,
+            can_retry: true,
         };
 
         match self {
