@@ -56,6 +56,11 @@ const NEW_CAPTURE_STEPS: [&str; 4] = [
     "Load the new capture.",
 ];
 
+/// The exporter downloads new keys by itself, see [`super::keys::Keys::latest`].
+const KEY_NOT_OUT_STEP: &str = "If it keeps happening, the game has probably been updated and its new key isn't out yet. Try again later.";
+
+const KEY_NOT_OUT_FILE_STEP: &str = "If it keeps happening, the game has probably been updated and its new key isn't out yet. Keep the capture and load it again later.";
+
 fn restart_steps() -> Vec<String> {
     RESTART_STEPS.iter().map(|step| step.to_string()).collect()
 }
@@ -89,8 +94,13 @@ impl ExportError {
             _ => return report,
         }
 
-        let mentions_update = |step: &String| step.contains("exporter update");
-        let update_step = report.steps.pop().filter(mentions_update);
+        let update_step = report.steps.pop().and_then(|step| {
+            if step == KEY_NOT_OUT_STEP {
+                Some(KEY_NOT_OUT_FILE_STEP.to_string())
+            } else {
+                Some(step).filter(|step| step.contains("exporter update"))
+            }
+        });
         report.steps = NEW_CAPTURE_STEPS
             .iter()
             .map(|step| step.to_string())
@@ -120,10 +130,7 @@ impl ExportError {
                 }
                 report.steps = restart_steps();
                 if game == Game::Hsr {
-                    report.steps.push(
-                        "If it keeps happening, the game has probably been updated. Wait for an exporter update."
-                            .to_string(),
-                    );
+                    report.steps.push(KEY_NOT_OUT_STEP.to_string());
                 }
             }
             Self::SessionSeedMissing => {

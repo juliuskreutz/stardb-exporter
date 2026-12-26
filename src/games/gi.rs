@@ -8,9 +8,8 @@ use std::{
 use auto_artifactarium::{
     ConnectionPacket, GamePacket, GameSniffer, KeyState, SniffError, matches_achievement_packet,
 };
-use base64::prelude::*;
 
-use super::{Achievements, ExportError, KeyStage, PacketStream, Received};
+use super::{Achievements, ExportError, KeyStage, Keys, PacketStream, Received};
 
 use regex::Regex;
 
@@ -43,10 +42,11 @@ impl From<KeyState> for KeyStage {
 }
 
 pub fn sniff(
+    keys: &Keys,
     achievement_ids: &[(u32, bool)],
     stream: &mut PacketStream,
 ) -> Result<Achievements, ExportError> {
-    sniff_with_keys(load_keys()?, achievement_ids, stream)
+    sniff_with_keys(keys.by_version(), achievement_ids, stream)
 }
 
 pub fn sniff_with_keys(
@@ -114,18 +114,6 @@ pub fn sniff_with_keys(
         ids: achievements,
         breakdown: None,
     })
-}
-
-pub fn load_keys() -> anyhow::Result<HashMap<u16, Vec<u8>>> {
-    let keys: HashMap<u16, String> = serde_json::from_slice(include_bytes!("../../keys/gi.json"))?;
-
-    let mut keys_bytes = HashMap::new();
-
-    for (k, v) in keys {
-        keys_bytes.insert(k, BASE64_STANDARD.decode(v)?);
-    }
-
-    Ok(keys_bytes)
 }
 
 pub fn game_path() -> anyhow::Result<PathBuf> {

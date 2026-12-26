@@ -1,6 +1,7 @@
 mod error;
 mod gi;
 mod hsr;
+mod keys;
 mod zzz;
 
 use std::{
@@ -22,6 +23,7 @@ compile_error!("at least one of the features \"pktmon\" or \"pcap\" must be enab
 compile_error!("at most one of the features \"pktmon\" or \"pcap\" must be enabled");
 
 pub use self::error::{ErrorReport, ExportError};
+use self::keys::Keys;
 use crate::app::{Message, State};
 #[cfg(feature = "pktmon")]
 use crate::pcapng::is_udp_on;
@@ -62,6 +64,13 @@ pub enum Game {
     Hsr,
     Gi,
     Zzz,
+}
+
+/// What it takes to find a game's achievements in its packets.
+struct GameData {
+    /// See [`Game::achievement_ids`].
+    achievement_ids: Vec<(u32, bool)>,
+    keys: Keys,
 }
 
 /// The result of a successful run.
@@ -388,9 +397,7 @@ impl Game {
         run: &RunHandle,
         progress: &mut Progress,
     ) -> Result<Achievements, ExportError> {
-        let achievement_ids = self
-            .achievement_ids()
-            .map_err(|e| ExportError::AchievementIds(e.to_string()))?;
+        let data = self.data()?;
 
         if run.is_stopped() {
             return Err(ExportError::Cancelled);
@@ -400,7 +407,7 @@ impl Game {
         let captures = self.start_captures(device_tx, message_tx, run)?;
 
         let mut stream = PacketStream::new(self, device_rx, run, Some(message_tx));
-        let outcome = self.sniff_guarded(&achievement_ids, &mut stream);
+        let outcome = self.sniff_guarded(&data, &mut stream);
         *progress = std::mem::take(&mut stream.progress);
         drop(stream);
 
@@ -514,12 +521,9 @@ impl Game {
         let truncated = capture.truncated;
         let unsupported = capture.unsupported_links.clone();
 
-        let (outcome, progress) = match self.achievement_ids() {
-            Ok(achievement_ids) => self.replay_packets(&achievement_ids, capture, run),
-            Err(e) => (
-                Err(ExportError::AchievementIds(e.to_string())),
-                Progress::default(),
-            ),
+        let (outcome, progress) = match self.data() {
+            Ok(data) => self.replay_packets(&data, capture, run),
+            Err(e) => (Err(e), Progress::default()),
         };
 
         let report = self.capture_report(&name, truncated, &unsupported, &progress, &outcome);
@@ -530,7 +534,7 @@ impl Game {
     /// run being where they come from.
     fn replay_packets(
         self,
-        achievement_ids: &[(u32, bool)],
+        data: &GameData,
         capture: CaptureFile,
         run: &RunHandle,
     ) -> (Result<Achievements, ExportError>, Progress) {
@@ -544,7 +548,7 @@ impl Game {
         drop(packet_tx);
 
         let mut stream = PacketStream::new(self, packet_rx, run, None);
-        let outcome = self.sniff_guarded(achievement_ids, &mut stream);
+        let outcome = self.sniff_guarded(data, &mut stream);
         stream.count_rest();
         (outcome, stream.progress)
     }
@@ -648,13 +652,15 @@ impl Game {
     /// A panic would otherwise leave the run waiting forever, with no way out of it.
     fn sniff_guarded(
         self,
-        achievement_ids: &[(u32, bool)],
+        data: &GameData,
         stream: &mut PacketStream,
     ) -> Result<Achievements, ExportError> {
+        let (keys, achievement_ids) = (&data.keys, &data.achievement_ids);
+
         panic::catch_unwind(AssertUnwindSafe(|| match self {
-            Game::Hsr => hsr::sniff(achievement_ids, stream),
-            Game::Gi => gi::sniff(achievement_ids, stream),
-            Game::Zzz => zzz::sniff(achievement_ids, stream),
+            Game::Hsr => hsr::sniff(keys, achievement_ids, stream),
+            Game::Gi => gi::sniff(keys, achievement_ids, stream),
+            Game::Zzz => zzz::sniff(keys, achievement_ids, stream),
         }))
         .unwrap_or_else(|payload| Err(ExportError::Internal(panic_message(&*payload))))
     }
@@ -710,6 +716,22 @@ impl Game {
         };
 
         format!("https://stardb.gg/{path}")
+    }
+
+    fn data(self) -> Result<GameData, ExportError> {
+        // At the same time, so that the keys don't make a run start later.
+        let keys = thread::spawn(move || Keys::latest(self));
+        let achievement_ids = self
+            .achievement_ids()
+            .map_err(|e| ExportError::AchievementIds(e.to_string()))?;
+        let keys = keys
+            .join()
+            .map_err(|payload| ExportError::Internal(panic_message(&*payload)))??;
+
+        Ok(GameData {
+            achievement_ids,
+            keys,
+        })
     }
 
     /// The achievement ids, with the arcade ones flagged.

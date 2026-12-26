@@ -1,5 +1,6 @@
 use super::*;
 use crate::pcapng::CapturedPacket;
+use base64::prelude::*;
 
 fn stream_of(game: Game, packets: Vec<Packet>, run: &RunHandle) -> PacketStream<'_> {
     let (tx, rx) = mpsc::channel();
@@ -29,21 +30,21 @@ fn stopping_while_waiting_on_a_packet_is_not_running_out_of_them() {
 }
 
 #[test]
-fn hsr_asks_to_wait_for_an_update_but_the_others_do_not() {
+fn only_hsr_says_the_key_may_not_be_out_yet() {
     let error = ExportError::KeyMissing {
         version: Some(1),
         saw_handshake: true,
     };
-    let mentions_update = |game| {
+    let mentions_key = |game| {
         error
             .report(game)
             .steps
             .iter()
-            .any(|step: &String| step.contains("update"))
+            .any(|step: &String| step.contains("new key isn't out"))
     };
-    assert!(mentions_update(Game::Hsr));
-    assert!(!mentions_update(Game::Gi));
-    assert!(!mentions_update(Game::Zzz));
+    assert!(mentions_key(Game::Hsr));
+    assert!(!mentions_key(Game::Gi));
+    assert!(!mentions_key(Game::Zzz));
 }
 
 #[test]
@@ -65,6 +66,9 @@ fn a_loaded_capture_asks_for_a_new_one_instead_of_another_run() {
     }
 
     let steps = missing_key(true).file_report(Game::Hsr).steps;
+    assert!(steps.last().unwrap().contains("load it again later"));
+
+    let steps = ExportError::SessionSeedMissing.file_report(Game::Hsr).steps;
     assert!(steps.last().unwrap().contains("exporter update"));
 
     // A new capture doesn't help with the internet being down.
@@ -109,6 +113,98 @@ fn the_report_covers_packets_the_sniffer_did_not_get_to() {
     }
 }
 
+/// Answer one request with this status and body, and return where.
+fn serve(status: &'static str, body: String) -> String {
+    use std::io::{Read, Write};
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/keys.json", listener.local_addr().unwrap());
+    thread::spawn(move || {
+        let (mut client, _) = listener.accept().unwrap();
+        let _ = client.read(&mut [0; 4096]);
+        let _ = write!(
+            client,
+            "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+    });
+    url
+}
+
+fn key_file(keys: &[(&str, u8)]) -> String {
+    let keys: serde_json::Map<_, _> = keys
+        .iter()
+        .map(|(name, byte)| {
+            (
+                name.to_string(),
+                BASE64_STANDARD.encode([*byte; 4096]).into(),
+            )
+        })
+        .collect();
+    serde_json::Value::Object(keys).to_string()
+}
+
+#[test]
+fn downloaded_keys_join_the_shipped_ones() {
+    let shipped = Keys::shipped(Game::Hsr).unwrap().by_version::<u32>();
+    let corrected = *shipped.keys().next().unwrap();
+
+    let body = key_file(&[("1", 7), (&corrected.to_string(), 8), ("not a version", 9)]);
+    let keys = Keys::shipped_and_from(Game::Hsr, &serve("200 OK", body))
+        .unwrap()
+        .by_version::<u32>();
+    assert_eq!(keys.len(), shipped.len() + 1);
+    assert_eq!(keys[&1], [7; 4096]);
+    assert_eq!(keys[&corrected], [8; 4096]);
+    for (version, key) in shipped.iter().filter(|(v, _)| **v != corrected) {
+        assert_eq!(&keys[version], key);
+    }
+
+    // For ZZZ, the sniffer tries the last one first.
+    let shipped = Keys::shipped(Game::Zzz).unwrap().in_order();
+    let body = key_file(&[("prod-gf-jp", 7)]);
+    let keys = Keys::shipped_and_from(Game::Zzz, &serve("200 OK", body))
+        .unwrap()
+        .in_order();
+    assert_eq!(keys[..shipped.len()], shipped);
+    assert_eq!(keys[shipped.len()..], [[7; 4096]]);
+}
+
+#[test]
+fn the_shipped_keys_do_without_a_download() {
+    let short = format!(r#"{{"1": "{}"}}"#, BASE64_STANDARD.encode([7; 16]));
+    for url in [
+        serve("200 OK", "<html>Not keys</html>".to_string()),
+        serve("200 OK", short),
+        serve("200 OK", r#"{"1": 5}"#.to_string()),
+        serve("404 Not Found", key_file(&[("1", 7)])),
+        "http://127.0.0.1:1/keys.json".to_string(),
+    ] {
+        let keys = Keys::shipped_and_from(Game::Hsr, &url).unwrap();
+        assert_eq!(keys, Keys::shipped(Game::Hsr).unwrap(), "{url}");
+    }
+}
+
+#[test]
+#[ignore = "needs the internet"]
+fn the_repository_has_the_shipped_keys() {
+    for game in [Game::Hsr, Game::Gi, Game::Zzz] {
+        let started = Instant::now();
+        let latest = Keys::latest(game).unwrap();
+        println!(
+            "{}: {} keys in {:?}",
+            game.name(),
+            latest.in_order().len(),
+            started.elapsed()
+        );
+        assert!(
+            latest
+                .in_order()
+                .starts_with(&Keys::shipped(game).unwrap().in_order())
+        );
+    }
+}
+
 // The rest need real captures, which hold login data and don't belong in the
 // repository. STARDB_CAPTURES is a directory with:
 //   {name}.pcapng               the captures
@@ -141,6 +237,13 @@ fn game_ids(game: &str) -> Vec<(u32, bool)> {
     let achievements: Vec<Achievement> =
         serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
     achievements.into_iter().map(|a| (a.id, a.arcade)).collect()
+}
+
+fn game_data(game: &str) -> GameData {
+    GameData {
+        achievement_ids: game_ids(game),
+        keys: Keys::shipped(game_named(game)).unwrap(),
+    }
 }
 
 fn capture(name: &str) -> CaptureFile {
@@ -201,7 +304,7 @@ fn captures_give_the_expected_achievements() {
         let game = game_named(game_name);
         let file = capture(name);
         let (truncated, unsupported) = (file.truncated, file.unsupported_links.clone());
-        let (outcome, progress) = game.replay_packets(&game_ids(game_name), file, &run);
+        let (outcome, progress) = game.replay_packets(&game_data(game_name), file, &run);
         println!(
             "{}\n",
             game.capture_report(name, truncated, &unsupported, &progress, &outcome)
@@ -236,7 +339,7 @@ fn a_capture_without_its_login_says_so() {
         let game = game_named(game_name);
         let mut file = capture(name);
         file.packets.drain(..file.packets.len() / 2);
-        let (outcome, progress) = game.replay_packets(&game_ids(game_name), file, &run);
+        let (outcome, progress) = game.replay_packets(&game_data(game_name), file, &run);
         println!(
             "{name}: {:?}, handshakes {}",
             outcome.as_ref().err(),

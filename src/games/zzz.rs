@@ -7,9 +7,8 @@ use std::{
 };
 
 use auto_discipher::{ConnectionPacket, GamePacket, GameSniffer, KeyState, SniffError};
-use base64::prelude::*;
 
-use super::{Achievements, Breakdown, ExportError, KeyStage, PacketStream, Received};
+use super::{Achievements, Breakdown, ExportError, KeyStage, Keys, PacketStream, Received};
 
 /// How long to keep listening for the second achievement list once the first
 /// one is in.
@@ -44,10 +43,11 @@ impl From<KeyState> for KeyStage {
 }
 
 pub fn sniff(
+    keys: &Keys,
     achievement_ids: &[(u32, bool)],
     stream: &mut PacketStream,
 ) -> Result<Achievements, ExportError> {
-    sniff_with_keys(load_keys()?, achievement_ids, stream)
+    sniff_with_keys(keys.in_order(), achievement_ids, stream)
 }
 
 pub fn sniff_with_keys(
@@ -160,23 +160,6 @@ pub fn sniff_with_keys(
         ids,
         breakdown: Some(breakdown),
     })
-}
-
-/// The shipped dispatch keys, one per region gateway, in file order.
-///
-/// Each `prod-gf-*` gateway hands out its own key. The names are only labels:
-/// which key is right is decided by testing against the traffic, in the order
-/// the keys appear in the file.
-pub fn load_keys() -> anyhow::Result<Vec<Vec<u8>>> {
-    let keys: serde_json::Map<String, serde_json::Value> =
-        serde_json::from_slice(include_bytes!("../../keys/zzz.json"))?;
-
-    let keys_bytes = keys
-        .values()
-        .map(|key| BASE64_STANDARD.decode(key.as_str().unwrap()))
-        .collect::<Result<Vec<_>, _>>()?;
-
-    Ok(keys_bytes)
 }
 
 pub fn game_path() -> anyhow::Result<PathBuf> {
