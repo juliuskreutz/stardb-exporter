@@ -69,6 +69,10 @@ class NotReady(SeedError):
     """The servers answered, but give out no key for this version (maintenance, not live yet)."""
 
 
+class Unreachable(SeedError):
+    """None of the servers could be reached."""
+
+
 # --- download -----------------------------------------------------------------
 
 
@@ -275,7 +279,7 @@ def no_key(found: list[dict]) -> SeedError:
     """The error for servers none of which gave a key seed."""
     why = "; ".join(f"{g['server']}: {g['error']}" for g in found)
     if all(g.get("unreachable") for g in found):
-        return SeedError(f"no server could be reached ({why})")
+        return Unreachable(f"no server could be reached ({why})")
     return NotReady(f"no key seed yet ({why})")
 
 
