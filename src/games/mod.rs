@@ -794,6 +794,20 @@ impl Game {
                 .timeout(POLL_INTERVAL.as_millis() as i32)
                 .open()?;
 
+            // On Linux, the timeout does nothing until there is a packet, so a quiet
+            // device would never notice that the run has stopped.
+            #[cfg(target_os = "linux")]
+            {
+                let run = run.clone();
+                let waiting = capture.breakloop_handle();
+                thread::spawn(move || {
+                    while !run.is_stopped() {
+                        thread::sleep(POLL_INTERVAL);
+                    }
+                    waiting.breakloop();
+                });
+            }
+
             capture.filter(packet_filer, true)?;
 
             if run.is_stopped() {
@@ -835,6 +849,7 @@ impl Game {
                         has_captured = true;
                     }
                     Err(pcap::Error::TimeoutExpired) => continue,
+                    Err(_) if run.is_stopped() => return Ok(()),
                     Err(_) if !has_captured => break,
                     Err(e) => return Err(anyhow::anyhow!("{e}")),
                 }
