@@ -3233,7 +3233,7 @@ checksum = "19f132c84eca552bf34cab8ec81f1c1dcc229b811638f9d283dceabe58c5569e"
 [[package]]
 name = "pktmon"
 version = "0.6.2"
-source = "git+https://github.com/hashblen/pktmon?branch=realtime-options#b44bc3f440fe5772d19e39703eadc64dcf1a35a8"
+source = "git+https://github.com/hashblen/pktmon?branch=realtime-options#4690da92cbdf12478835637120ec3fadcb2449c4"
 dependencies = [
  "async-stream",
  "cidr",
